@@ -1,12 +1,11 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Interactive Globe</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-
     body {
       background: #000;
       display: flex;
@@ -18,300 +17,350 @@
       font-family: sans-serif;
       user-select: none;
     }
-
-    #canvas-container {
-      position: relative;
-      width: 600px;
-      height: 600px;
-    }
-
-    canvas {
-      display: block;
-      border-radius: 50%;
-      box-shadow: 0 0 60px #1a6fff44, 0 0 120px #0a3aff22;
-    }
-
-    /* D-pad controls */
+    canvas { display: block; cursor: grab; }
+    canvas:active { cursor: grabbing; }
     #controls {
       position: fixed;
-      bottom: 40px;
+      bottom: 32px;
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 4px;
     }
-
-    .row {
-      display: flex;
-      gap: 4px;
-    }
-
-    .ctrl-btn {
-      width: 52px;
-      height: 52px;
-      background: rgba(255,255,255,0.08);
-      border: 1.5px solid rgba(255,255,255,0.18);
+    .row { display: flex; gap: 4px; }
+    .btn {
+      width: 50px; height: 50px;
+      background: rgba(255,255,255,0.07);
+      border: 1.5px solid rgba(255,255,255,0.15);
       border-radius: 10px;
-      color: #cce;
-      font-size: 22px;
+      color: #aac;
+      font-size: 20px;
       cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      transition: background 0.15s, transform 0.1s;
-      backdrop-filter: blur(6px);
-      -webkit-backdrop-filter: blur(6px);
+      display: flex; align-items: center; justify-content: center;
+      transition: background 0.12s, transform 0.1s;
     }
-
-    .ctrl-btn:hover  { background: rgba(80,140,255,0.18); }
-    .ctrl-btn.active { background: rgba(80,140,255,0.38); transform: scale(0.92); }
-    .ctrl-btn.center { opacity: 0; pointer-events: none; }
-
-    #hint {
-      position: fixed;
-      top: 24px;
-      color: rgba(180,200,255,0.55);
-      font-size: 13px;
-      letter-spacing: 0.06em;
-    }
+    .btn:hover  { background: rgba(80,140,255,0.18); }
+    .btn.active { background: rgba(80,140,255,0.38); transform: scale(0.9); }
+    .sp { width: 50px; height: 50px; }
+    #hint { position: fixed; top: 20px; color: rgba(160,190,255,0.45); font-size: 13px; letter-spacing: 0.05em; }
   </style>
 </head>
 <body>
 
 <p id="hint">drag the globe or use the arrow controls</p>
+<canvas id="g" width="560" height="560"></canvas>
 
-<div id="canvas-container">
-  <canvas id="globe"></canvas>
-</div>
-
-<!-- D-pad -->
 <div id="controls">
-  <div class="row">
-    <div class="ctrl-btn center"></div>
-    <button class="ctrl-btn" id="btn-up"    title="Up">▲</button>
-    <div class="ctrl-btn center"></div>
-  </div>
-  <div class="row">
-    <button class="ctrl-btn" id="btn-left"  title="Left">◀</button>
-    <div class="ctrl-btn center"></div>
-    <button class="ctrl-btn" id="btn-right" title="Right">▶</button>
-  </div>
-  <div class="row">
-    <div class="ctrl-btn center"></div>
-    <button class="ctrl-btn" id="btn-down"  title="Down">▼</button>
-    <div class="ctrl-btn center"></div>
-  </div>
+  <div class="row"><div class="sp"></div><button class="btn" id="bu">▲</button><div class="sp"></div></div>
+  <div class="row"><button class="btn" id="bl">◀</button><div class="sp"></div><button class="btn" id="br">▶</button></div>
+  <div class="row"><div class="sp"></div><button class="btn" id="bd">▼</button><div class="sp"></div></div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.min.js"></script>
 <script>
+/* ── Setup ──────────────────────────────────────────────────────────────────── */
+const cv  = document.getElementById('g');
+const c2d = cv.getContext('2d');
+const W = cv.width, H = cv.height;
+const R = 220, R2 = R * R;
+const CX = W >> 1, CY = H >> 1;
 
-const W = 600, H = 600;
-const canvas = document.getElementById('globe');
+/* ── Build flat equirectangular texture ─────────────────────────────────────── */
+const TW = 720, TH = 360;
+const tc = document.createElement('canvas');
+tc.width = TW; tc.height = TH;
+const tx = tc.getContext('2d');
 
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-renderer.setSize(W, H);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+// Ocean
+const og = tx.createLinearGradient(0, 0, 0, TH);
+og.addColorStop(0,   '#050f1f');
+og.addColorStop(0.5, '#0c1e3c');
+og.addColorStop(1,   '#060d19');
+tx.fillStyle = og;
+tx.fillRect(0, 0, TW, TH);
 
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(40, W / H, 0.1, 100);
-camera.position.z = 2.6;
+// lon/lat degrees → texture pixels
+const lx = lon => (lon + 180) / 360 * TW;
+const ly = lat => (90 - lat)  / 180 * TH;
 
-// ── Lights ────────────────────────────────────────────────────────────────────
-const ambient = new THREE.AmbientLight(0x1a2a4a, 1.2);
-scene.add(ambient);
+tx.fillStyle = '#163020';
 
-const sun = new THREE.DirectionalLight(0x4488ff, 2.5);
-sun.position.set(4, 2, 4);
-scene.add(sun);
+// North America
+tx.beginPath();
+tx.moveTo(lx(-170),ly(72));
+tx.bezierCurveTo(lx(-140),ly(76), lx(-80),ly(70),  lx(-55),ly(47));
+tx.bezierCurveTo(lx(-53),ly(42),  lx(-58),ly(34),  lx(-80),ly(24));
+tx.bezierCurveTo(lx(-88),ly(16),  lx(-85),ly(9),   lx(-77),ly(8));
+tx.bezierCurveTo(lx(-83),ly(22),  lx(-90),ly(28),  lx(-110),ly(32));
+tx.bezierCurveTo(lx(-118),ly(30), lx(-122),ly(37), lx(-130),ly(48));
+tx.bezierCurveTo(lx(-140),ly(55), lx(-158),ly(65), lx(-170),ly(70));
+tx.fill();
 
-const rimLight = new THREE.DirectionalLight(0x0033aa, 0.8);
-rimLight.position.set(-4, -1, -3);
-scene.add(rimLight);
+// Greenland
+tx.beginPath();
+tx.moveTo(lx(-73),ly(84));
+tx.bezierCurveTo(lx(-55),ly(83), lx(-20),ly(78), lx(-18),ly(70));
+tx.bezierCurveTo(lx(-25),ly(64), lx(-45),ly(60), lx(-65),ly(65));
+tx.bezierCurveTo(lx(-75),ly(70), lx(-78),ly(78), lx(-73),ly(84));
+tx.fill();
 
-// ── Globe geometry ────────────────────────────────────────────────────────────
-const geo = new THREE.SphereGeometry(1, 64, 64);
+// South America
+tx.beginPath();
+tx.moveTo(lx(-80),ly(12));
+tx.bezierCurveTo(lx(-72),ly(12),  lx(-60),ly(8),   lx(-35),ly(5));
+tx.bezierCurveTo(lx(-33),ly(-5),  lx(-36),ly(-20), lx(-50),ly(-45));
+tx.bezierCurveTo(lx(-60),ly(-58), lx(-72),ly(-55), lx(-70),ly(-40));
+tx.bezierCurveTo(lx(-68),ly(-28), lx(-73),ly(-12), lx(-78),ly(0));
+tx.bezierCurveTo(lx(-82),ly(5),   lx(-82),ly(10),  lx(-80),ly(12));
+tx.fill();
 
-// Procedural texture: ocean + landmass approximation via canvas
-function buildEarthTexture() {
-  const size = 1024;
-  const c = document.createElement('canvas');
-  c.width = size; c.height = size;
-  const ctx = c.getContext('2d');
+// Europe (Scandinavia + main body)
+tx.beginPath();
+tx.moveTo(lx(-10),ly(60));
+tx.bezierCurveTo(lx(0),ly(58),   lx(20),ly(58),  lx(30),ly(65));
+tx.bezierCurveTo(lx(28),ly(72),  lx(10),ly(72),  lx(-5),ly(68));
+tx.bezierCurveTo(lx(-12),ly(67), lx(-12),ly(63), lx(-10),ly(60));
+tx.fill();
+tx.beginPath();
+tx.moveTo(lx(-10),ly(58));
+tx.bezierCurveTo(lx(5),ly(54),   lx(22),ly(52),  lx(40),ly(44));
+tx.bezierCurveTo(lx(50),ly(38),  lx(42),ly(36),  lx(28),ly(37));
+tx.bezierCurveTo(lx(12),ly(38),  lx(-2),ly(44),  lx(-10),ly(50));
+tx.bezierCurveTo(lx(-12),ly(54), lx(-12),ly(57), lx(-10),ly(58));
+tx.fill();
 
-  // Ocean
-  const oceanGrad = ctx.createLinearGradient(0, 0, 0, size);
-  oceanGrad.addColorStop(0,   '#0a1628');
-  oceanGrad.addColorStop(0.5, '#0d2044');
-  oceanGrad.addColorStop(1,   '#071020');
-  ctx.fillStyle = oceanGrad;
-  ctx.fillRect(0, 0, size, size);
+// Africa
+tx.beginPath();
+tx.moveTo(lx(-18),ly(38));
+tx.bezierCurveTo(lx(10),ly(38),  lx(38),ly(38),  lx(52),ly(26));
+tx.bezierCurveTo(lx(52),ly(10),  lx(44),ly(-10), lx(36),ly(-32));
+tx.bezierCurveTo(lx(28),ly(-46), lx(18),ly(-35), lx(18),ly(-18));
+tx.bezierCurveTo(lx(14),ly(-6),  lx(2),ly(5),    lx(-8),ly(10));
+tx.bezierCurveTo(lx(-18),ly(16), lx(-18),ly(28), lx(-18),ly(38));
+tx.fill();
 
-  // Rough landmass shapes (simplified continents as bezier blobs)
-  ctx.fillStyle = '#1a3a22';
+// Asia (main mass)
+tx.beginPath();
+tx.moveTo(lx(26),ly(72));
+tx.bezierCurveTo(lx(70),ly(76),  lx(120),ly(75), lx(160),ly(70));
+tx.bezierCurveTo(lx(175),ly(64), lx(175),ly(52), lx(150),ly(38));
+tx.bezierCurveTo(lx(130),ly(28), lx(100),ly(22), lx(80),ly(20));
+tx.bezierCurveTo(lx(60),ly(18),  lx(52),ly(28),  lx(50),ly(36));
+tx.bezierCurveTo(lx(46),ly(44),  lx(38),ly(50),  lx(28),ly(56));
+tx.bezierCurveTo(lx(22),ly(63),  lx(22),ly(68),  lx(26),ly(72));
+tx.fill();
 
-  const land = [
-    // North America
-    () => { ctx.beginPath(); ctx.moveTo(150,180); ctx.bezierCurveTo(120,160,80,200,90,260); ctx.bezierCurveTo(100,320,140,350,180,370); ctx.bezierCurveTo(220,390,240,370,250,340); ctx.bezierCurveTo(270,310,260,270,240,240); ctx.bezierCurveTo(220,210,200,170,150,180); ctx.fill(); },
-    // South America
-    () => { ctx.beginPath(); ctx.moveTo(220,390); ctx.bezierCurveTo(200,420,190,470,200,520); ctx.bezierCurveTo(210,570,230,610,240,640); ctx.bezierCurveTo(250,660,265,650,270,620); ctx.bezierCurveTo(280,580,275,540,265,500); ctx.bezierCurveTo(255,460,250,420,240,400); ctx.bezierCurveTo(235,390,225,385,220,390); ctx.fill(); },
-    // Europe
-    () => { ctx.beginPath(); ctx.moveTo(450,150); ctx.bezierCurveTo(440,130,460,110,490,120); ctx.bezierCurveTo(520,130,530,160,510,180); ctx.bezierCurveTo(490,200,470,190,460,175); ctx.bezierCurveTo(450,165,455,155,450,150); ctx.fill(); },
-    // Africa
-    () => { ctx.beginPath(); ctx.moveTo(460,220); ctx.bezierCurveTo(440,210,420,230,415,270); ctx.bezierCurveTo(410,310,415,360,425,400); ctx.bezierCurveTo(435,440,445,480,450,510); ctx.bezierCurveTo(455,530,465,530,470,510); ctx.bezierCurveTo(480,480,490,440,495,400); ctx.bezierCurveTo(505,350,510,300,500,260); ctx.bezierCurveTo(490,220,475,215,460,220); ctx.fill(); },
-    // Asia
-    () => { ctx.beginPath(); ctx.moveTo(510,120); ctx.bezierCurveTo(560,100,650,110,720,130); ctx.bezierCurveTo(790,150,840,180,860,220); ctx.bezierCurveTo(880,260,870,300,840,330); ctx.bezierCurveTo(810,360,760,370,720,350); ctx.bezierCurveTo(680,330,640,300,600,280); ctx.bezierCurveTo(560,260,530,240,510,210); ctx.bezierCurveTo(490,185,500,140,510,120); ctx.fill(); },
-    // Australia
-    () => { ctx.beginPath(); ctx.moveTo(760,400); ctx.bezierCurveTo(740,390,720,400,715,420); ctx.bezierCurveTo(710,445,720,470,740,480); ctx.bezierCurveTo(760,490,790,485,810,465); ctx.bezierCurveTo(825,448,820,420,800,408); ctx.bezierCurveTo(785,398,770,402,760,400); ctx.fill(); },
-    // Antarctica strip
-    () => { ctx.beginPath(); ctx.rect(0, 900, size, 124); ctx.fill(); },
-  ];
+// India
+tx.beginPath();
+tx.moveTo(lx(65),ly(28));
+tx.bezierCurveTo(lx(80),ly(26), lx(90),ly(22), lx(92),ly(15));
+tx.bezierCurveTo(lx(88),ly(8),  lx(78),ly(8),  lx(72),ly(14));
+tx.bezierCurveTo(lx(65),ly(20), lx(64),ly(25), lx(65),ly(28));
+tx.fill();
 
-  land.forEach(fn => fn());
+// SE Asia peninsula
+tx.beginPath();
+tx.moveTo(lx(98),ly(24));
+tx.bezierCurveTo(lx(102),ly(14), lx(100),ly(4), lx(103),ly(1));
+tx.bezierCurveTo(lx(107),ly(6),  lx(108),ly(16),lx(106),ly(22));
+tx.bezierCurveTo(lx(103),ly(25), lx(100),ly(25),lx(98),ly(24));
+tx.fill();
 
-  // Subtle grid lines (longitude/latitude)
-  ctx.strokeStyle = 'rgba(80,160,255,0.07)';
-  ctx.lineWidth = 0.8;
-  for (let i = 0; i < 12; i++) {
-    const x = (i / 12) * size;
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, size); ctx.stroke();
+// Australia
+tx.beginPath();
+tx.moveTo(lx(115),ly(-15));
+tx.bezierCurveTo(lx(130),ly(-14), lx(148),ly(-16), lx(155),ly(-24));
+tx.bezierCurveTo(lx(158),ly(-30), lx(154),ly(-40), lx(144),ly(-44));
+tx.bezierCurveTo(lx(132),ly(-45), lx(118),ly(-40), lx(114),ly(-30));
+tx.bezierCurveTo(lx(112),ly(-22), lx(113),ly(-17), lx(115),ly(-15));
+tx.fill();
+
+// Antarctica
+tx.beginPath();
+tx.rect(0, ly(-66), TW, TH);
+tx.fill();
+
+// Subtle grid lines
+tx.strokeStyle = 'rgba(80,160,255,0.06)';
+tx.lineWidth = 0.8;
+for (let i = 0; i <= 12; i++) { tx.beginPath(); tx.moveTo(i*TW/12,0); tx.lineTo(i*TW/12,TH); tx.stroke(); }
+for (let j = 0; j <= 6;  j++) { tx.beginPath(); tx.moveTo(0,j*TH/6); tx.lineTo(TW,j*TH/6); tx.stroke(); }
+
+const TEX = tx.getImageData(0, 0, TW, TH).data;
+
+/* ── Precompute sphere pixel data (run once) ────────────────────────────────── */
+// Count sphere pixels
+let N = 0;
+for (let py = 0; py < H; py++)
+  for (let px = 0; px < W; px++)
+    if ((px-CX)*(px-CX)+(py-CY)*(py-CY) <= R2) N++;
+
+const pIdx = new Int32Array(N);
+const pNx  = new Float32Array(N);
+const pNy  = new Float32Array(N);
+const pNz  = new Float32Array(N);
+const pLit = new Float32Array(N); // precomputed diffuse (view-space normal, never changes)
+
+// Light direction in view space (fixed)
+const LD = [0.58, 0.38, 0.72];
+
+let k = 0;
+for (let py = 0; py < H; py++) {
+  for (let px = 0; px < W; px++) {
+    const dx = px - CX, dy = py - CY;
+    if (dx*dx + dy*dy > R2) continue;
+    const nz = Math.sqrt(R2 - dx*dx - dy*dy) / R;
+    const nx = dx / R, ny = -dy / R;
+    pIdx[k] = py * W + px;
+    pNx[k]  = nx;
+    pNy[k]  = ny;
+    pNz[k]  = nz;
+    pLit[k] = 0.18 + 0.82 * Math.max(0, nx*LD[0] + ny*LD[1] + nz*LD[2]);
+    k++;
   }
-  for (let j = 0; j < 6; j++) {
-    const y = (j / 6) * size;
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(size, y); ctx.stroke();
-  }
-
-  // Specular-like shimmer on ocean
-  ctx.fillStyle = 'rgba(100,180,255,0.04)';
-  for (let i = 0; i < 200; i++) {
-    const sx = Math.random() * size, sy = Math.random() * size;
-    const sr = Math.random() * 3 + 1;
-    ctx.beginPath(); ctx.arc(sx, sy, sr, 0, Math.PI * 2); ctx.fill();
-  }
-
-  return new THREE.CanvasTexture(c);
 }
 
-const earthTex = buildEarthTexture();
-const mat = new THREE.MeshPhongMaterial({
-  map: earthTex,
-  specular: new THREE.Color(0x2244aa),
-  shininess: 18,
-  emissive: new THREE.Color(0x050d1a),
-});
-const globe = new THREE.Mesh(geo, mat);
-scene.add(globe);
+/* ── Base image: black background + static stars ───────────────────────────── */
+const BASE = new Uint8ClampedArray(W * H * 4);
+for (let i = 3; i < BASE.length; i += 4) BASE[i] = 255; // fully opaque black
 
-// ── Atmosphere glow ───────────────────────────────────────────────────────────
-const atmGeo = new THREE.SphereGeometry(1.045, 64, 64);
-const atmMat = new THREE.MeshPhongMaterial({
-  color: 0x0044cc,
-  emissive: 0x001166,
-  transparent: true,
-  opacity: 0.18,
-  side: THREE.FrontSide,
-  depthWrite: false,
-});
-scene.add(new THREE.Mesh(atmGeo, atmMat));
+const GR2 = (R + 20) * (R + 20);
+for (let s = 0; s < 2500; ) {
+  const sx = (Math.random() * W) | 0, sy = (Math.random() * H) | 0;
+  const dx = sx - CX, dy = sy - CY;
+  if (dx*dx + dy*dy < GR2) continue; // skip star if inside/near globe
+  const v = (Math.random() * 180 + 60) | 0;
+  const pi = (sy * W + sx) * 4;
+  BASE[pi] = v; BASE[pi+1] = v; BASE[pi+2] = v;
+  s++;
+}
 
-// ── Stars ─────────────────────────────────────────────────────────────────────
-const starGeo = new THREE.BufferGeometry();
-const starCount = 3000;
-const starPos = new Float32Array(starCount * 3);
-for (let i = 0; i < starCount * 3; i++) starPos[i] = (Math.random() - 0.5) * 80;
-starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.06, sizeAttenuation: true });
-scene.add(new THREE.Points(starGeo, starMat));
+// Working frame (reused each tick)
+const FRAME = new ImageData(new Uint8ClampedArray(BASE), W, H);
+const fd = FRAME.data;
 
-// ── Rotation state ────────────────────────────────────────────────────────────
-let velX = 0, velY = 0.0015;   // current angular velocity (radians/frame)
-const DAMPING  = 0.94;
-const BTN_ACCEL = 0.004;
-const AUTO_SPIN = 0.0008;
+/* ── Rotation state ─────────────────────────────────────────────────────────── */
+let rotX = 0, rotY = 0, velX = 0, velY = 0.003;
+const DAMP = 0.93, ACC = 0.005, AUTO = 0.001;
+const held = { u:false, d:false, l:false, r:false };
 
-// ── Drag ──────────────────────────────────────────────────────────────────────
-let dragging = false, lastX = 0, lastY = 0;
-
-canvas.addEventListener('mousedown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; velX = 0; velY = 0; });
-window.addEventListener('mouseup',   () => { dragging = false; });
+/* ── Mouse / touch drag ─────────────────────────────────────────────────────── */
+let drag = false, lmx = 0, lmy = 0;
+cv.addEventListener('mousedown', e => { drag=true; lmx=e.clientX; lmy=e.clientY; velX=velY=0; });
+window.addEventListener('mouseup', () => { drag = false; });
 window.addEventListener('mousemove', e => {
-  if (!dragging) return;
-  const dx = e.clientX - lastX, dy = e.clientY - lastY;
-  velY = dx * 0.008;
-  velX = dy * 0.008;
-  globe.rotation.y += velY;
-  globe.rotation.x += velX;
-  globe.rotation.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, globe.rotation.x));
-  lastX = e.clientX; lastY = e.clientY;
+  if (!drag) return;
+  velY = (e.clientX - lmx) * 0.01;
+  velX = (e.clientY - lmy) * 0.01;
+  rotY += velY; rotX += velX;
+  rotX = Math.max(-1.5, Math.min(1.5, rotX));
+  lmx = e.clientX; lmy = e.clientY;
+});
+cv.addEventListener('touchstart', e => { drag=true; lmx=e.touches[0].clientX; lmy=e.touches[0].clientY; velX=velY=0; }, {passive:true});
+window.addEventListener('touchend', () => { drag = false; });
+window.addEventListener('touchmove', e => {
+  if (!drag) return;
+  velY = (e.touches[0].clientX - lmx) * 0.01;
+  velX = (e.touches[0].clientY - lmy) * 0.01;
+  rotY += velY; rotX += velX;
+  rotX = Math.max(-1.5, Math.min(1.5, rotX));
+  lmx = e.touches[0].clientX; lmy = e.touches[0].clientY;
 });
 
-// Touch
-canvas.addEventListener('touchstart', e => { dragging = true; lastX = e.touches[0].clientX; lastY = e.touches[0].clientY; velX = 0; velY = 0; });
-window.addEventListener('touchend',   () => { dragging = false; });
-window.addEventListener('touchmove',  e => {
-  if (!dragging) return;
-  const dx = e.touches[0].clientX - lastX, dy = e.touches[0].clientY - lastY;
-  velY = dx * 0.008; velX = dy * 0.008;
-  globe.rotation.y += velY; globe.rotation.x += velX;
-  globe.rotation.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, globe.rotation.x));
-  lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
-});
-
-// ── Button controls ───────────────────────────────────────────────────────────
-const held = { up: false, down: false, left: false, right: false };
-
-function bindBtn(id, dir) {
+/* ── Button + keyboard controls ─────────────────────────────────────────────── */
+function bind(id, dir) {
   const el = document.getElementById(id);
-  const press   = () => { held[dir] = true;  el.classList.add('active'); };
-  const release = () => { held[dir] = false; el.classList.remove('active'); };
-  el.addEventListener('mousedown',  press);
-  el.addEventListener('touchstart', press, { passive: true });
-  window.addEventListener('mouseup',  release);
-  window.addEventListener('touchend', release);
+  const on  = () => { held[dir]=true;  el.classList.add('active'); };
+  const off = () => { held[dir]=false; el.classList.remove('active'); };
+  el.addEventListener('mousedown', on);
+  el.addEventListener('touchstart', on, {passive:true});
+  window.addEventListener('mouseup',  off);
+  window.addEventListener('touchend', off);
 }
-bindBtn('btn-up',    'up');
-bindBtn('btn-down',  'down');
-bindBtn('btn-left',  'left');
-bindBtn('btn-right', 'right');
+bind('bu','u'); bind('bd','d'); bind('bl','l'); bind('br','r');
 
-// Keyboard arrows
 window.addEventListener('keydown', e => {
-  if (e.key === 'ArrowUp')    held.up    = true;
-  if (e.key === 'ArrowDown')  held.down  = true;
-  if (e.key === 'ArrowLeft')  held.left  = true;
-  if (e.key === 'ArrowRight') held.right = true;
+  if (e.key==='ArrowUp')    held.u=true;
+  if (e.key==='ArrowDown')  held.d=true;
+  if (e.key==='ArrowLeft')  held.l=true;
+  if (e.key==='ArrowRight') held.r=true;
 });
 window.addEventListener('keyup', e => {
-  if (e.key === 'ArrowUp')    held.up    = false;
-  if (e.key === 'ArrowDown')  held.down  = false;
-  if (e.key === 'ArrowLeft')  held.left  = false;
-  if (e.key === 'ArrowRight') held.right = false;
+  if (e.key==='ArrowUp')    held.u=false;
+  if (e.key==='ArrowDown')  held.d=false;
+  if (e.key==='ArrowLeft')  held.l=false;
+  if (e.key==='ArrowRight') held.r=false;
 });
 
-// ── Animate ───────────────────────────────────────────────────────────────────
-function animate() {
-  requestAnimationFrame(animate);
+/* ── Render loop ─────────────────────────────────────────────────────────────── */
+const PI2  = Math.PI * 2;
+const THm1 = TH - 1;
 
-  if (!dragging) {
-    if (held.left)  velY -= BTN_ACCEL;
-    if (held.right) velY += BTN_ACCEL;
-    if (held.up)    velX -= BTN_ACCEL;
-    if (held.down)  velX += BTN_ACCEL;
+function tick() {
+  requestAnimationFrame(tick);
 
-    const anyHeld = held.up || held.down || held.left || held.right;
-    if (!anyHeld) velY = velY * DAMPING + AUTO_SPIN * (1 - DAMPING) + AUTO_SPIN;
-
-    velX *= DAMPING;
-    velY *= DAMPING;
-
-    globe.rotation.y += velY;
-    globe.rotation.x += velX;
-    globe.rotation.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, globe.rotation.x));
+  // Update rotation
+  if (!drag) {
+    if (held.l) velY -= ACC;
+    if (held.r) velY += ACC;
+    if (held.u) velX -= ACC;
+    if (held.d) velX += ACC;
+    if (!(held.u||held.d||held.l||held.r)) velY += (AUTO - velY) * 0.05;
+    velX *= DAMP; velY *= DAMP;
+    rotY += velY; rotX += velX;
+    rotX = Math.max(-1.5, Math.min(1.5, rotX));
   }
 
-  renderer.render(scene, camera);
+  // Reset to base (stars on black)
+  fd.set(BASE);
+
+  const cX = Math.cos(rotX), sX = Math.sin(rotX);
+  const cY = Math.cos(rotY), sY = Math.sin(rotY);
+
+  for (let i = 0; i < N; i++) {
+    const nx = pNx[i], ny = pNy[i], nz = pNz[i];
+
+    // Rotate around Y then X
+    const rx  =  nx * cY - nz * sY;
+    const rz0 =  nx * sY + nz * cY;
+    const ry  =  ny * cX + rz0 * sX;
+    const rz  = -ny * sX + rz0 * cX;
+
+    // Sphere → lat/lon → texture UV
+    const lat = Math.asin(ry > 1 ? 1 : ry < -1 ? -1 : ry);
+    const lon = Math.atan2(rx, rz);
+
+    let ttx = ((lon / PI2 + 0.5) * TW) | 0;
+    if (ttx < 0) ttx += TW; else if (ttx >= TW) ttx -= TW;
+    const tty = Math.min(((0.5 - lat / Math.PI) * TH) | 0, THm1);
+    const ti = (tty * TW + ttx) * 4;
+
+    const lit = pLit[i];
+    const pi  = pIdx[i] * 4;
+    fd[pi]   = TEX[ti]   * lit;
+    fd[pi+1] = TEX[ti+1] * lit;
+    fd[pi+2] = TEX[ti+2] * lit;
+    // fd[pi+3] stays 255 from BASE
+  }
+
+  c2d.putImageData(FRAME, 0, 0);
+
+  // Atmosphere glow
+  const ag = c2d.createRadialGradient(CX, CY, R*0.78, CX, CY, R*1.07);
+  ag.addColorStop(0,    'rgba(20,80,200,0)');
+  ag.addColorStop(0.75, 'rgba(10,60,180,0.07)');
+  ag.addColorStop(1,    'rgba(0,40,160,0.44)');
+  c2d.beginPath(); c2d.arc(CX, CY, R*1.07, 0, PI2);
+  c2d.fillStyle = ag; c2d.fill();
+
+  // Specular highlight
+  const sg = c2d.createRadialGradient(CX-R*0.28, CY-R*0.28, 0, CX-R*0.28, CY-R*0.28, R*0.55);
+  sg.addColorStop(0, 'rgba(180,220,255,0.11)');
+  sg.addColorStop(1, 'rgba(180,220,255,0)');
+  c2d.beginPath(); c2d.arc(CX, CY, R, 0, PI2);
+  c2d.fillStyle = sg; c2d.fill();
 }
-animate();
+
+tick();
 </script>
 </body>
 </html>
